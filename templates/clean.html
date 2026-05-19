@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>数据清洗</h2>
+<hr>
+
+{% if not data_info %}
+<div class="alert alert-warning">请先上传数据</div>
+{% else %}
+<div class="row">
+    <!-- 缺失值处理 -->
+    <div class="col-lg-6 mb-4">
+        <div class="card shadow-sm h-100">
+            <div class="card-body">
+                <h5 class="card-title"> 缺失值处理</h5>
+                <div class="mb-3">
+                    <label class="form-label">处理策略</label>
+                    <select class="form-select" id="missingStrategy">
+                        <option value="mean">均值填充（仅数值列）</option>
+                        <option value="median">中位数填充（仅数值列）</option>
+                        <option value="mode">众数填充</option>
+                        <option value="drop">删除含缺失值的行</option>
+                        <option value="fill_value">指定值填充</option>
+                    </select>
+                </div>
+                <div class="mb-3" id="fillValueDiv" style="display:none;">
+                    <label class="form-label">填充值</label>
+                    <input type="text" class="form-control" id="fillValue" placeholder="例如：0 或 未知">
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">应用于列（不选则全部列）</label>
+                    <select class="form-select" id="missingColumns" multiple>
+                        {% for col in data_info.columns %}
+                        <option value="{{ col }}">{{ col }}</option>
+                        {% endfor %}
+                    </select>
+                    <div class="form-text">按住 Ctrl 或 Command 多选</div>
+                </div>
+                <button class="btn btn-success w-100" onclick="handleMissing()">
+                     执行缺失值处理
+                </button>
+                <div id="missingResult" class="mt-3"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 异常值检测与处理 -->
+    <div class="col-lg-6 mb-4">
+        <div class="card shadow-sm h-100">
+            <div class="card-body">
+                <h5 class="card-title">⚠ 异常值检测与处理</h5>
+
+                {% if outlier_summary %}
+                <h6>当前异常值摘要（IQR方法）</h6>
+                <div class="table-responsive" style="max-height: 250px; overflow-y: auto;">
+                    <table class="table table-sm table-striped">
+                        <thead><tr><th>列名</th><th>异常数</th><th>比例</th><th>下界</th><th>上界</th></tr></thead>
+                        <tbody>
+                            {% for col, info in outlier_summary.items() %}
+                            <tr>
+                                <td>{{ col }}</td>
+                                <td>{{ info.count }}</td>
+                                <td>{{ info.percent }}%</td>
+                                <td>{{ info.lower_bound }}</td>
+                                <td>{{ info.upper_bound }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                {% endif %}
+
+                <div class="mb-3 mt-3">
+                    <label class="form-label">选择列</label>
+                    <select class="form-select" id="outlierColumn">
+                        {% for col in data_info.numeric_columns %}
+                        <option value="{{ col }}">{{ col }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label">检测方法</label>
+                    <select class="form-select" id="outlierMethod">
+                        <option value="iqr">IQR（箱线图法）</option>
+                        <option value="zscore">Z-Score（标准差法）</option>
+                    </select>
+                </div>
+                <button class="btn btn-danger w-100" onclick="removeOutliers()">
+                    🗑 移除选中列的异常值
+                </button>
+                <div id="outlierResult" class="mt-3"></div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+// 切换策略时显示/隐藏填充值输入框
+document.getElementById('missingStrategy').addEventListener('change', function() {
+    document.getElementById('fillValueDiv').style.display =
+        (this.value === 'fill_value') ? 'block' : 'none';
+});
+
+function handleMissing() {
+    const strategy = document.getElementById('missingStrategy').value;
+    const fillValue = document.getElementById('fillValue').value;
+    const columnsSelect = document.getElementById('missingColumns');
+    const columns = Array.from(columnsSelect.selectedOptions).map(o => o.value);
+    if (columns.length === 0 && strategy !== 'drop') {
+        alert('请至少选择一列，或使用删除策略时可以不选');
+        return;
+    }
+
+    const payload = { strategy: strategy, columns: columns };
+    if (strategy === 'fill_value') payload.fill_value = fillValue;
+
+    fetch('/api/clean/missing', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+    })
+    .then(res => res.json())
+    .then(data => {
+        const resultDiv = document.getElementById('missingResult');
+        if (data.success) {
+            resultDiv.innerHTML = `<div class="alert alert-success">${data.message}</div>`;
+            // 重新加载页面以更新概览（简单处理）
+            setTimeout(() => location.reload(), 1000);
+        } else {
+            resultDiv.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+        }
+    });
+}
+
+function removeOutliers() {
+    const column = document.getElementById('outlierColumn').value;
+    const method = document.getElementById('outlierMethod').value;
+
+    fetch('/api/clean/outliers', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ column: column, method: method })
+    })
+    .then(res => res.json())
+    .then(data => {
+        const resultDiv = document.getElementById('outlierResult');
+        if (data.success) {
+            resultDiv.innerHTML = `<div class="alert alert-success">${data.message}，剩余行数：${data.remaining_rows}</div>`;
+            setTimeout(() => location.reload(), 1500);
+        } else {
+            resultDiv.innerHTML = `<div class="alert alert-danger">${data.error}</div>`;
+        }
+    });
+}
+</script>
+{% endblock %}

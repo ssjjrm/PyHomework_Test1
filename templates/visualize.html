@@ -1,0 +1,314 @@
+{% extends "base.html" %}
+{% block content %}
+<h2> 数据可视化</h2>
+<p class="text-muted">选择图表类型和参数，动态生成交互式图表</p>
+<hr>
+
+{% if not data_info %}
+<div class="alert alert-warning">请先上传数据</div>
+{% else %}
+<div class="row">
+    <!-- 控制面板 -->
+    <div class="col-lg-4 mb-4">
+        <div class="card shadow-sm">
+            <div class="card-body">
+                <h5>图表配置</h5>
+                <div class="mb-3">
+                    <label class="form-label">图表类型</label>
+                    <select class="form-select" id="chartType">
+                        <option value="bar">柱状图</option>
+                        <option value="line">折线图</option>
+                        <option value="scatter">散点图</option>
+                        <option value="pie">饼图</option>
+                        <option value="box">箱线图</option>
+                        <option value="heatmap">热力图（相关系数矩阵）</option>
+                    </select>
+                </div>
+                <div id="chartParams">
+                    <!-- 动态生成参数表单 -->
+                </div>
+                <button class="btn btn-primary w-100" onclick="generateChart()">
+                     生成图表
+                </button>
+                <div class="mt-3">
+                    <button class="btn btn-outline-secondary btn-sm" onclick="exportChartImage()">
+                         导出图表为图片
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 图表展示区 -->
+    <div class="col-lg-8 mb-4">
+        <div class="card shadow-sm">
+            <div class="card-body">
+                <div id="chartContainer" style="width:100%;height:520px;"></div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+let myChart = null;
+let currentChartData = null;
+let columnInfo = { all: [], numeric: [], categorical: [] };
+
+// 页面加载时获取列信息
+window.addEventListener('load', function() {
+    fetch('/api/visualize/columns')
+        .then(res => res.json())
+        .then(data => {
+            columnInfo = data;
+            updateParamsForm();
+        })
+        .catch(err => console.error('获取列信息失败:', err));
+});
+
+document.getElementById('chartType').addEventListener('change', updateParamsForm);
+
+function updateParamsForm() {
+    const type = document.getElementById('chartType').value;
+    const paramsDiv = document.getElementById('chartParams');
+    let html = '';
+
+    if (type === 'bar' || type === 'line' || type === 'scatter') {
+        html = `
+            <div class="mb-2">
+                <label class="form-label">X轴列</label>
+                <select class="form-select form-select-sm" id="xCol">
+                    ${columnInfo.all?.map(c => `<option>${c}</option>`).join('') || '<option>请先加载数据</option>'}
+                </select>
+            </div>
+            <div class="mb-2">
+                <label class="form-label">Y轴列（数值型）</label>
+                <select class="form-select form-select-sm" id="yCol">
+                    ${columnInfo.numeric?.map(c => `<option>${c}</option>`).join('') || '<option>请先加载数据</option>'}
+                </select>
+            </div>
+        `;
+        if (type === 'bar') {
+            html += `
+            <div class="mb-2">
+                <label class="form-label">聚合函数</label>
+                <select class="form-select form-select-sm" id="aggFunc">
+                    <option value="sum">求和</option>
+                    <option value="mean">平均值</option>
+                    <option value="count">计数</option>
+                </select>
+            </div>`;
+        }
+    } else if (type === 'pie') {
+        html = `
+            <div class="mb-2">
+                <label class="form-label">分类列</label>
+                <select class="form-select form-select-sm" id="labelCol">
+                    ${columnInfo.all?.map(c => `<option>${c}</option>`).join('') || '<option>请先加载数据</option>'}
+                </select>
+            </div>
+            <div class="mb-2">
+                <label class="form-label">数值列（用于统计）</label>
+                <select class="form-select form-select-sm" id="valueCol">
+                    ${columnInfo.numeric?.map(c => `<option>${c}</option>`).join('') || '<option>请先加载数据</option>'}
+                </select>
+            </div>
+        `;
+    } else if (type === 'box') {
+        html = `
+            <div class="mb-2">
+                <label class="form-label">数值列</label>
+                <select class="form-select form-select-sm" id="boxCol">
+                    ${columnInfo.numeric?.map(c => `<option>${c}</option>`).join('') || '<option>请先加载数据</option>'}
+                </select>
+            </div>
+            <div class="mb-2">
+                <label class="form-label">分组列（可选）</label>
+                <select class="form-select form-select-sm" id="boxGroupCol">
+                    <option value="">无分组</option>
+                    ${columnInfo.categorical?.map(c => `<option>${c}</option>`).join('') || ''}
+                </select>
+            </div>
+        `;
+    } else if (type === 'heatmap') {
+        html = `<p class="text-muted small">将使用所有数值列计算相关系数矩阵</p>`;
+    }
+
+    paramsDiv.innerHTML = html;
+}
+
+function generateChart() {
+    const chartType = document.getElementById('chartType').value;
+    const payload = { chart_type: chartType };
+
+    try {
+        if (chartType === 'bar' || chartType === 'line' || chartType === 'scatter') {
+            payload.x_col = document.getElementById('xCol').value;
+            payload.y_col = document.getElementById('yCol').value;
+            if (chartType === 'bar') payload.agg_func = document.getElementById('aggFunc').value;
+        } else if (chartType === 'pie') {
+            payload.label_col = document.getElementById('labelCol').value;
+            payload.value_col = document.getElementById('valueCol').value;
+        } else if (chartType === 'box') {
+            payload.column = document.getElementById('boxCol').value;
+            const groupCol = document.getElementById('boxGroupCol').value;
+            if (groupCol) payload.group_col = groupCol;
+        } else if (chartType === 'heatmap') {
+            payload.numeric_columns = columnInfo.numeric;
+        }
+    } catch (e) {
+        alert('请确保选择了正确的列');
+        return;
+    }
+
+    fetch('/api/visualize/chart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+    .then(res => res.json())
+    .then(result => {
+        if (result.success) {
+            currentChartData = { type: result.chart_type, data: result.data };
+            renderChart(result.chart_type, result.data);
+        } else {
+            alert('生成失败: ' + (result.error || result.message));
+        }
+    })
+    .catch(err => alert('请求出错: ' + err));
+}
+
+function renderChart(type, data) {
+    const container = document.getElementById('chartContainer');
+    if (myChart) myChart.dispose();
+    myChart = echarts.init(container);
+
+    let option;
+    switch(type) {
+        case 'bar':
+            option = {
+                title: { text: `${data.y_name} 按 ${data.x_name} 分布`, left: 'center' },
+                tooltip: { trigger: 'axis' },
+                xAxis: { type: 'category', data: data.x, axisLabel: { rotate: 45 } },
+                yAxis: { type: 'value' },
+                series: [{ data: data.y, type: 'bar', itemStyle: { color: '#5470c6' } }],
+                grid: { bottom: 100 }
+            };
+            break;
+        case 'line':
+            option = {
+                title: { text: `${data.y_name} 变化趋势`, left: 'center' },
+                tooltip: { trigger: 'axis' },
+                xAxis: { type: 'category', data: data.x },
+                yAxis: { type: 'value' },
+                series: [{ data: data.y, type: 'line', smooth: true, areaStyle: {} }]
+            };
+            break;
+        case 'scatter':
+            option = {
+                title: { text: `${data.x_name} vs ${data.y_name}`, left: 'center' },
+                tooltip: { trigger: 'item', formatter: p => `${data.x_name}: ${p.value[0]}<br/>${data.y_name}: ${p.value[1]}` },
+                xAxis: { type: 'value', name: data.x_name },
+                yAxis: { type: 'value', name: data.y_name },
+                series: [{
+                    data: data.x.map((v,i) => [v, data.y[i]]),
+                    type: 'scatter',
+                    symbolSize: 8
+                }]
+            };
+            break;
+        case 'pie':
+            option = {
+                title: { text: data.label_name, left: 'center' },
+                tooltip: { trigger: 'item' },
+                series: [{
+                    type: 'pie',
+                    data: data.labels.map((l, i) => ({ name: l, value: data.values[i] })),
+                    radius: ['30%', '70%']
+                }]
+            };
+            break;
+        case 'box':
+            option = renderBoxplot(data);
+            break;
+        case 'heatmap':
+            option = {
+                title: { text: '相关系数矩阵', left: 'center' },
+                xAxis: { type: 'category', data: data.columns, splitArea: { show: true } },
+                yAxis: { type: 'category', data: data.columns, splitArea: { show: true } },
+                visualMap: { min: -1, max: 1, calculable: true, orient: 'horizontal', left: 'center', bottom: 0 },
+                series: [{
+                    type: 'heatmap',
+                    data: data.matrix.flatMap((row, i) => row.map((val, j) => [j, i, val])),
+                    label: { show: true, color: '#fff' }
+                }]
+            };
+            break;
+        default:
+            option = {};
+    }
+
+    myChart.setOption(option);
+    window.addEventListener('resize', () => myChart?.resize());
+}
+
+// 箱线图渲染（使用 ECharts 原生 boxplot 系列）
+function renderBoxplot(data) {
+    if (data.type === 'single') {
+        const s = data.data;
+        if (!s) {
+            return { title: { text: '箱线图' }, xAxis: { type: 'category' }, yAxis: { type: 'value' }, series: [] };
+        }
+        return {
+            title: { text: `${data.column} 箱线图`, left: 'center' },
+            tooltip: {
+                trigger: 'item',
+                formatter: function(p) {
+                    const d = p.data;
+                    return `${data.column}<br/>最小值: ${d[5]}<br/>Q1: ${d[4]}<br/>中位数: ${d[3]}<br/>Q3: ${d[2]}<br/>最大值: ${d[1]}`;
+                }
+            },
+            xAxis: { type: 'category', data: [data.column] },
+            yAxis: { type: 'value', name: data.column },
+            series: [{
+                type: 'boxplot',
+                data: [[s.min, s.q1, s.median, s.q3, s.max]],
+                itemStyle: { color: '#5470c6' }
+            }]
+        };
+    } else if (data.type === 'grouped') {
+        const boxData = data.data.map(s => [s.min, s.q1, s.median, s.q3, s.max]);
+        const names = data.groups;
+        return {
+            title: { text: '分组箱线图', left: 'center' },
+            tooltip: {
+                trigger: 'item',
+                formatter: function(p) {
+                    const d = p.data;
+                    return `${names[p.seriesIndex]}<br/>最小值: ${d[5] || d[0]}<br/>Q1: ${d[4] || d[1]}<br/>中位数: ${d[3] || d[2]}<br/>Q3: ${d[2] || d[3]}<br/>最大值: ${d[1] || d[4]}`;
+                }
+            },
+            xAxis: { type: 'category', data: names },
+            yAxis: { type: 'value' },
+            series: [{
+                type: 'boxplot',
+                data: boxData,
+                itemStyle: { color: '#5470c6' }
+            }]
+        };
+    }
+    return {};
+}
+
+function exportChartImage() {
+    if (!myChart) return;
+    const url = myChart.getDataURL({ type: 'png', pixelRatio: 2 });
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'chart.png';
+    a.click();
+}
+</script>
+{% endblock %}

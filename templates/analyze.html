@@ -1,0 +1,269 @@
+{% extends "base.html" %}
+{% block content %}
+<h2> 智能分析</h2>
+<hr>
+
+{% if not data_info %}
+<div class="alert alert-warning">请先上传数据</div>
+{% else %}
+<ul class="nav nav-tabs mb-3" id="analysisTab" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link active" id="cluster-tab" data-bs-toggle="tab" data-bs-target="#cluster"
+                type="button" role="tab"> K-Means 聚类</button>
+    </li>
+    <li class="nav-item" role="presentation">
+        <button class="nav-link" id="regression-tab" data-bs-toggle="tab" data-bs-target="#regression"
+                type="button" role="tab"> 线性回归</button>
+    </li>
+</ul>
+
+<div class="tab-content" id="analysisTabContent">
+    <!-- 聚类面板 -->
+    <div class="tab-pane fade show active" id="cluster" role="tabpanel">
+        <div class="row">
+            <div class="col-lg-4 mb-3">
+                <div class="card shadow-sm">
+                    <div class="card-body">
+                        <h5>聚类配置</h5>
+                        <div class="mb-3">
+                            <label class="form-label">选择特征列（至少2列）</label>
+                            <select class="form-select" id="clusterColumns" multiple size="6">
+                                {% for col in data_info.numeric_columns %}
+                                <option value="{{ col }}">{{ col }}</option>
+                                {% endfor %}
+                            </select>
+                            <div class="form-text">按住 Ctrl 多选</div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">聚类数 K</label>
+                            <input type="number" class="form-control" id="clusterK" value="3" min="2" max="10">
+                        </div>
+                        <button class="btn btn-primary w-100" onclick="runClustering()">运行聚类分析</button>
+                        <button class="btn btn-outline-secondary w-100 mt-2" onclick="runElbow()">肘部法则（找最佳K）</button>
+                    </div>
+                </div>
+            </div>
+            <div class="col-lg-8 mb-3">
+                <div class="card shadow-sm">
+                    <div class="card-body">
+                        <div id="clusterChart" style="width:100%;height:400px;"></div>
+                        <div id="clusterResult" class="mt-3"></div>
+                        <div id="elbowChart" style="width:100%;height:300px;display:none;"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 回归面板 -->
+    <div class="tab-pane fade" id="regression" role="tabpanel">
+        <div class="row">
+            <div class="col-lg-4 mb-3">
+                <div class="card shadow-sm">
+                    <div class="card-body">
+                        <h5>回归配置</h5>
+                        <div class="mb-3">
+                            <label class="form-label">特征列 X（可多选）</label>
+                            <select class="form-select" id="regFeatureCols" multiple size="6">
+                                {% for col in data_info.numeric_columns %}
+                                <option value="{{ col }}">{{ col }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">目标列 Y</label>
+                            <select class="form-select" id="regTargetCol">
+                                {% for col in data_info.numeric_columns %}
+                                <option value="{{ col }}">{{ col }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <button class="btn btn-success w-100" onclick="runRegression()">运行回归分析</button>
+                    </div>
+                </div>
+            </div>
+            <div class="col-lg-8 mb-3">
+                <div class="card shadow-sm">
+                    <div class="card-body">
+                        <div id="regressionChart" style="width:100%;height:400px;"></div>
+                        <div id="regressionResult" class="mt-3"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+let clusterChartInstance = null;
+let elbowChartInstance = null;
+let regressionChartInstance = null;
+
+function runClustering() {
+    const columnsSelect = document.getElementById('clusterColumns');
+    const columns = Array.from(columnsSelect.selectedOptions).map(o => o.value);
+    if (columns.length < 2) {
+        alert('至少选择 2 个特征列！');
+        return;
+    }
+    const k = parseInt(document.getElementById('clusterK').value);
+
+    fetch('/api/analyze/cluster', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ columns: columns, n_clusters: k })
+    })
+    .then(res => res.json())
+    .then(result => {
+        if (result.success) {
+            // 显示评估指标（附带通俗解释）
+            let html = `<div class="alert alert-info">
+                <strong>轮廓系数：</strong>${result.silhouette_score ?? 'N/A'}
+                <span class="text-muted">（衡量分组好坏，>0.5 良好，负数说明分错了）</span><br>
+                <strong>样本数：</strong>${result.n_samples}
+                <span class="text-muted">（参与聚类的数据总量）</span><br>
+                <strong>聚类中心：</strong><span class="text-muted">（每组在各列上的平均值）</span><ul>`;
+            for (const [cluster, center] of Object.entries(result.centers)) {
+                html += `<li>${cluster}: ${JSON.stringify(center)}</li>`;
+            }
+            html += '</ul></div>';
+            document.getElementById('clusterResult').innerHTML = html;
+
+            // 绘制聚类散点图（取前两个特征）
+            renderClusterChart(result);
+        } else {
+            alert('聚类失败: ' + (result.error || result.message));
+        }
+    });
+}
+
+function renderClusterChart(result) {
+    const container = document.getElementById('clusterChart');
+    if (clusterChartInstance) clusterChartInstance.dispose();
+    clusterChartInstance = echarts.init(container);
+
+    const series = [];
+    const colors = ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de', '#3ba272'];
+    result.viz_data.forEach((cluster, idx) => {
+        series.push({
+            name: cluster.label,
+            type: 'scatter',
+            data: cluster.x.map((v, i) => [v, cluster.y[i]]),
+            itemStyle: { color: colors[idx % colors.length] }
+        });
+    });
+
+    const option = {
+        title: { text: '聚类结果可视化', left: 'center' },
+        tooltip: { trigger: 'item' },
+        legend: { top: 'bottom' },
+        xAxis: { name: result.viz_x_col },
+        yAxis: { name: result.viz_y_col },
+        series: series
+    };
+    clusterChartInstance.setOption(option);
+}
+
+function runElbow() {
+    const columnsSelect = document.getElementById('clusterColumns');
+    const columns = Array.from(columnsSelect.selectedOptions).map(o => o.value);
+    if (columns.length < 2) {
+        alert('请先选择特征列！');
+        return;
+    }
+    fetch('/api/analyze/elbow', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ columns: columns, max_k: 10 })
+    })
+    .then(res => res.json())
+    .then(result => {
+        if (result.success) {
+            const div = document.getElementById('elbowChart');
+            div.style.display = 'block';
+            // 在图表上方添加解释文字
+            const elbowDesc = document.getElementById('elbowDesc');
+            if (!elbowDesc) {
+                const desc = document.createElement('div');
+                desc.id = 'elbowDesc';
+                desc.className = 'text-muted small mb-2';
+                desc.innerHTML = '惯性（Inertia）衡量簇内数据的紧密程度，值越小越紧凑。曲线拐弯处（肘部）对应的 K 值就是最佳聚类数。';
+                div.parentNode.insertBefore(desc, div);
+            }
+            if (elbowChartInstance) elbowChartInstance.dispose();
+            elbowChartInstance = echarts.init(div);
+            elbowChartInstance.setOption({
+                title: { text: '肘部法则图', left: 'center' },
+                xAxis: { type: 'category', data: result.data.k_values, name: 'K（聚类数）' },
+                yAxis: { type: 'value', name: '惯性（Inertia）' },
+                series: [{ data: result.data.inertias, type: 'line', smooth: true, markPoint: { data: [{ type: 'min', name: 'Elbow' }] } }]
+            });
+        }
+    });
+}
+
+function runRegression() {
+    const featureSelect = document.getElementById('regFeatureCols');
+    const features = Array.from(featureSelect.selectedOptions).map(o => o.value);
+    const target = document.getElementById('regTargetCol').value;
+    if (features.length < 1 || !target) {
+        alert('请选择至少一个特征列和目标列');
+        return;
+    }
+    fetch('/api/analyze/regression', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ feature_cols: features, target_col: target })
+    })
+    .then(res => res.json())
+    .then(result => {
+        if (result.success) {
+            let html = `<div class="alert alert-success">
+                <strong>R² 分数：</strong>${result.r2_score}
+                <span class="text-muted">（模型拟合质量，0~1，越接近1越好，0.7以上说明拟合较好）</span><br>
+                <strong>MSE：</strong>${result.mse}
+                <span class="text-muted">（均方误差，预测值与实际值的平均偏差平方，越小越好）</span><br>
+                <strong>RMSE：</strong>${result.rmse}
+                <span class="text-muted">（均方根误差，预测平均偏差约 ±${result.rmse} 单位）</span><br>
+                <strong>回归方程：</strong>${result.equation}
+                <span class="text-muted">（特征每增加1单位，目标值的变化量）</span>
+            </div>`;
+            document.getElementById('regressionResult').innerHTML = html;
+
+            // 绘制实际 vs 预测散点图
+            const container = document.getElementById('regressionChart');
+            if (regressionChartInstance) regressionChartInstance.dispose();
+            regressionChartInstance = echarts.init(container);
+            const scatterData = result.scatter_data;
+            const option = {
+                title: { text: '实际值 vs 预测值', left: 'center' },
+                xAxis: { name: '实际值', type: 'value' },
+                yAxis: { name: '预测值', type: 'value' },
+                series: [{
+                    data: scatterData.actual.map((v, i) => [v, scatterData.predicted[i]]),
+                    type: 'scatter'
+                }, {
+                    data: [[scatterData.min_val, scatterData.min_val], [scatterData.max_val, scatterData.max_val]],
+                    type: 'line',
+                    symbol: 'none',
+                    lineStyle: { color: '#999', type: 'dashed' }
+                }]
+            };
+            regressionChartInstance.setOption(option);
+        } else {
+            alert('回归失败: ' + (result.error || result.message));
+        }
+    });
+}
+
+// 窗口大小改变时调整图表
+window.addEventListener('resize', function() {
+    if (clusterChartInstance) clusterChartInstance.resize();
+    if (elbowChartInstance) elbowChartInstance.resize();
+    if (regressionChartInstance) regressionChartInstance.resize();
+});
+</script>
+{% endblock %}

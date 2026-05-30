@@ -1,0 +1,283 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>🧹 数据清洗</h2>
+<p class="text-muted">基于{{ dataset_name or '未知' }}二手房数据：缺失值处理、异常值检测</p>
+<hr>
+{% if not data_info %}
+<div class="alert alert-warning">请先上传数据</div>
+{% else %}
+<div class="row">
+    <div class="col-md-6">
+        <div class="card shadow-sm mb-3">
+            <div class="card-body">
+                <h5>⚡ 一键自动清洗</h5>
+                <p class="text-muted small">自动填充缺失值（数值用中位数，类别用众数），移除极端异常值（少于5%数据）</p>
+                <button class="btn btn-primary w-100" onclick="autoClean()">开始智能清洗</button>
+                <div id="autoCleanReport" class="mt-2 small"></div>
+            </div>
+        </div>
+
+        <div class="card shadow-sm mb-3">
+            <div class="card-body">
+                <h6>📊 当前数据质量报告</h6>
+                <div id="dataQualityReport"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-md-6">
+        <div class="card shadow-sm">
+            <div class="card-header bg-light">
+                <h6 class="mb-0">📈 清洗前后对比</h6>
+            </div>
+            <div class="card-body">
+                <div id="beforeAfterComparison">
+                    <p class="text-muted text-center">点击"开始智能清洗"后将显示对比结果</p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+    // 页面加载时显示数据质量报告
+    window.addEventListener('load', function () {
+        showDataQualityReport();
+    });
+
+    function showDataQualityReport() {
+        fetch('/api/data/info')
+            .then(r => r.json())
+            .then(info => {
+                let html = '<div class="small">';
+                html += `<p><strong>总行数：</strong>${info.shape[0]} 行</p>`;
+                html += `<p><strong>总列数：</strong>${info.shape[1]} 列</p>`;
+
+                // 统计缺失值
+                let totalMissing = 0;
+                let columnsWithMissing = [];
+                for (let [col, count] of Object.entries(info.missing)) {
+                    if (count > 0) {
+                        totalMissing += count;
+                        columnsWithMissing.push({
+                            col: col,
+                            count: count,
+                            percent: info.missing_percent[col]
+                        });
+                    }
+                }
+
+                html += `<p><strong>缺失值总数：</strong>${totalMissing} 个</p>`;
+                if (columnsWithMissing.length > 0) {
+                    html += '<ul class="list-unstyled">';
+                    columnsWithMissing.slice(0, 5).forEach(item => {
+                        html += `<li class="text-danger">• ${item.col}: ${item.count} (${item.percent}%)</li>`;
+                    });
+                    if (columnsWithMissing.length > 5) {
+                        html += `<li class="text-muted">...还有 ${columnsWithMissing.length - 5} 列有缺失值</li>`;
+                    }
+                    html += '</ul>';
+                } else {
+                    html += '<p class="text-success">✓ 无缺失值</p>';
+                }
+
+                html += '</div>';
+                document.getElementById('dataQualityReport').innerHTML = html;
+            })
+            .catch(err => {
+                console.error('获取数据信息失败:', err);
+            });
+    }
+
+    function autoClean() {
+        const reportDiv = document.getElementById('autoCleanReport');
+        const compareDiv = document.getElementById('beforeAfterComparison');
+
+        reportDiv.innerHTML = '<div class="alert alert-info">⏳ 正在清洗数据...</div>';
+        compareDiv.innerHTML = '<div class="text-center text-muted py-4"><div class="spinner-border" role="status"></div><p class="mt-2">正在计算对比数据...</p></div>';
+
+        // 保存清洗前的数据统计
+        fetch('/api/data/info')
+            .then(r => r.json())
+            .then(beforeInfo => {
+                return fetch('/api/clean/auto', { method: 'POST' })
+                    .then(r => r.json())
+                    .then(data => {
+                        return { cleanResult: data, beforeInfo: beforeInfo };
+                    });
+            })
+            .then(({ cleanResult, beforeInfo }) => {
+                if (cleanResult.success) {
+                    // 显示清洗报告（持久化）
+                    let html = '<div class="alert alert-success">';
+                    html += '<h6 class="alert-heading"><strong>✅ 清洗完成！</strong></h6>';
+                    html += '<hr><ul class="mb-0 small">';
+
+                    // 缺失值处理
+                    let missingCount = Object.keys(cleanResult.report.missing_filled).length;
+                    if (missingCount > 0) {
+                        html += `<li class="mb-1">✓ 填充了 <strong>${missingCount}</strong> 列的缺失值</li>`;
+                    } else {
+                        html += `<li class="mb-1 text-muted">• 无缺失值需要处理</li>`;
+                    }
+
+                    // 异常值处理
+                    let outlierCount = Object.keys(cleanResult.report.outliers_removed).length;
+                    if (outlierCount > 0) {
+                        let totalOutliers = 0;
+                        for (let msg of Object.values(cleanResult.report.outliers_removed)) {
+                            let match = msg.match(/(\d+) 个/);
+                            if (match) totalOutliers += parseInt(match[1]);
+                        }
+                        html += `<li class="mb-1">✓ 移除了 <strong>${totalOutliers}</strong> 条异常值记录</li>`;
+                    } else {
+                        html += `<li class="mb-1 text-muted">• 无需移除异常值</li>`;
+                    }
+
+                    // 添加总结
+                    if (cleanResult.report.summary) {
+                        let summary = cleanResult.report.summary;
+                        html += `<li class="mt-2"><strong>数据行数：</strong>${summary.rows_before} → ${summary.rows_after}（减少 ${summary.rows_removed} 行）</li>`;
+                    }
+
+                    html += '</ul>';
+                    html += '<hr><p class="mb-0 small text-muted">💡 对比结果已显示在右侧面板，您可以随时查看。</p>';
+                    html += '</div>';
+
+                    reportDiv.innerHTML = html;
+
+                    // 获取清洗后的数据信息并显示对比
+                    fetch('/api/data/info')
+                        .then(r => r.json())
+                        .then(afterInfo => {
+                            showBeforeAfterComparison(beforeInfo, afterInfo, cleanResult.report);
+                        })
+                        .catch(err => {
+                            console.error('获取清洗后数据失败:', err);
+                            compareDiv.innerHTML = '<div class="alert alert-warning">对比数据加载失败，请刷新页面重试</div>';
+                        });
+
+                } else {
+                    reportDiv.innerHTML = '<div class="alert alert-danger">❌ 清洗失败，请重试</div>';
+                    compareDiv.innerHTML = '<p class="text-muted text-center">清洗失败，无法显示对比</p>';
+                }
+            })
+            .catch(err => {
+                console.error('清洗错误:', err);
+                reportDiv.innerHTML = '<div class="alert alert-danger">❌ 网络错误: ' + err.message + '</div>';
+                compareDiv.innerHTML = '<p class="text-muted text-center">请求失败，请检查网络连接</p>';
+            });
+    }
+
+    function showBeforeAfterComparison(beforeInfo, afterInfo, report) {
+        const container = document.getElementById('beforeAfterComparison');
+
+        let html = '<div class="mb-3 d-flex justify-content-between align-items-center">';
+        html += '<h6 class="mb-0 text-success">✓ 清洗对比结果</h6>';
+        html += '<button class="btn btn-sm btn-outline-secondary" onclick="location.reload()" title="刷新页面以查看清洗后的数据">';
+        html += '🔄 刷新页面</button>';
+        html += '</div>';
+
+        html += '<div class="table-responsive">';
+        html += '<table class="table table-sm table-bordered">';
+        html += '<thead class="table-light"><tr><th>指标</th><th>清洗前</th><th>清洗后</th><th>变化</th></tr></thead>';
+        html += '<tbody>';
+
+        // 行数对比
+        let beforeRows = beforeInfo.shape[0];
+        let afterRows = afterInfo.shape[0];
+        let rowDiff = afterRows - beforeRows;
+        let rowDiffPercent = ((rowDiff / beforeRows) * 100).toFixed(1);
+        html += `<tr>
+            <td><strong>数据行数</strong></td>
+            <td>${beforeRows}</td>
+            <td>${afterRows}</td>
+            <td class="${rowDiff < 0 ? 'text-danger' : 'text-success'}">${rowDiff} (${rowDiffPercent}%)</td>
+        </tr>`;
+
+        // 列数对比
+        let beforeCols = beforeInfo.shape[1];
+        let afterCols = afterInfo.shape[1];
+        html += `<tr>
+            <td><strong>数据列数</strong></td>
+            <td>${beforeCols}</td>
+            <td>${afterCols}</td>
+            <td>${afterCols - beforeCols}</td>
+        </tr>`;
+
+        // 缺失值对比
+        let beforeMissing = 0;
+        for (let count of Object.values(beforeInfo.missing)) {
+            beforeMissing += count;
+        }
+        let afterMissing = 0;
+        for (let count of Object.values(afterInfo.missing)) {
+            afterMissing += count;
+        }
+        let missingDiff = afterMissing - beforeMissing;
+        html += `<tr>
+            <td><strong>缺失值数量</strong></td>
+            <td class="${beforeMissing > 0 ? 'text-danger' : 'text-success'}">${beforeMissing}</td>
+            <td class="${afterMissing === 0 ? 'text-success' : ''}">${afterMissing}</td>
+            <td class="text-success">${missingDiff}</td>
+        </tr>`;
+
+        // 缺失率对比
+        let beforeMissingPercent = beforeRows > 0 && beforeCols > 0 ? ((beforeMissing / (beforeRows * beforeCols)) * 100).toFixed(2) : '0.00';
+        let afterMissingPercent = afterRows > 0 && afterCols > 0 ? ((afterMissing / (afterRows * afterCols)) * 100).toFixed(2) : '0.00';
+        html += `<tr>
+            <td><strong>缺失率</strong></td>
+            <td>${beforeMissingPercent}%</td>
+            <td>${afterMissingPercent}%</td>
+            <td class="text-success">${(afterMissingPercent - beforeMissingPercent).toFixed(2)}%</td>
+        </tr>`;
+
+        html += '</tbody></table></div>';
+
+        // 添加详细报告
+        html += '<div class="mt-3 small">';
+        html += '<h6 class="text-muted mb-2">📋 详细处理记录：</h6>';
+        html += '<ul class="list-unstyled">';
+
+        // 缺失值处理详情
+        let missingEntries = Object.entries(report.missing_filled);
+        if (missingEntries.length > 0) {
+            html += '<li class="mb-2"><strong class="text-primary">✓ 缺失值处理：</strong></li>';
+            missingEntries.slice(0, 8).forEach(([col, msg]) => {
+                html += `<li class="ms-3 text-muted small">• ${msg}</li>`;
+            });
+            if (missingEntries.length > 8) {
+                html += `<li class="ms-3 text-muted small">...还有 ${missingEntries.length - 8} 列</li>`;
+            }
+        } else {
+            html += '<li class="mb-2 text-muted"><strong>• 缺失值处理：</strong>无需处理</li>';
+        }
+
+        // 异常值处理详情
+        let outlierEntries = Object.entries(report.outliers_removed);
+        if (outlierEntries.length > 0) {
+            html += '<li class="mb-2 mt-2"><strong class="text-primary">✓ 异常值处理：</strong></li>';
+            outlierEntries.slice(0, 8).forEach(([col, msg]) => {
+                html += `<li class="ms-3 text-muted small">• ${msg}</li>`;
+            });
+            if (outlierEntries.length > 8) {
+                html += `<li class="ms-3 text-muted small">...还有 ${outlierEntries.length - 8} 列</li>`;
+            }
+        } else {
+            html += '<li class="mb-2 mt-2 text-muted"><strong>• 异常值处理：</strong>无需处理</li>';
+        }
+
+        html += '</ul></div>';
+
+        // 添加提示
+        html += '<div class="alert alert-info small mt-3 mb-0">';
+        html += '<strong>💡 提示：</strong>对比结果已保存，您可以随时查看。点击右上方"刷新页面"按钮可查看清洗后的数据。';
+        html += '</div>';
+
+        container.innerHTML = html;
+    }
+</script>
+{% endblock %}

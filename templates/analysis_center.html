@@ -1,0 +1,733 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>🏠 房屋分析中心</h2>
+<p class="text-muted">基于{{ dataset_name or '未知' }}二手房数据：价格探索、市场细分、房价预测</p>
+<hr>
+
+{% if not data_info %}
+<div class="alert alert-warning">请先上传数据（支持宁波二手房CSV）</div>
+{% else %}
+
+<ul class="nav nav-tabs mb-3" id="analysisTabs" role="tablist">
+    <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#vizTab">📊 可视化分析</button>
+    </li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#mlTab">🧠 机器学习</button></li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#predictTab">💰 房价估算器</button>
+    </li>
+</ul>
+
+<div class="tab-content">
+    <!-- ========= 可视化标签页 ========= -->
+    <div class="tab-pane fade show active" id="vizTab">
+        <div class="row">
+            <div class="col-md-4">
+                <div class="card shadow-sm">
+                    <div class="card-body">
+                        <h6>📈 一键生成常见图表</h6>
+                        <button class="btn btn-sm btn-outline-primary mb-2 w-100" onclick="quickChart('price_dist')">🏷️
+                            价格分布直方图</button>
+                        <button class="btn btn-sm btn-outline-primary mb-2 w-100"
+                            onclick="quickChart('corr_heatmap')">🔥 特征相关性热力图</button>
+                        <hr>
+                        <h6>✏️ 自定义图表</h6>
+                        <label>图表类型</label>
+                        <select id="customChartType" class="form-select form-select-sm">
+                            <option value="bar">柱状图</option>
+                            <option value="scatter">散点图</option>
+                            <option value="box">箱线图</option>
+                            <option value="heatmap">热力图</option>
+                        </select>
+                        <div id="customParams" class="mt-2"></div>
+                        <button class="btn btn-sm btn-success mt-2 w-100" onclick="generateCustomChart()">生成图表</button>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-8">
+                <div class="card shadow-sm">
+                    <div class="card-body" id="vizChartContainer" style="height: 500px;"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========= 机器学习标签页 ========= -->
+    <div class="tab-pane fade" id="mlTab">
+        <div class="row">
+            <div class="col-md-5">
+                <!-- 子市场划分 -->
+                <div class="card shadow-sm mb-3">
+                    <div class="card-body">
+                        <h6>🏘️ 子市场划分（K-Means聚类）</h6>
+                        <p class="small text-muted">自动使用总价、面积、卧室数、房龄、电梯等核心特征</p>
+                        <label>聚类数量 (K)</label>
+                        <input type="number" id="submarketK" class="form-control form-control-sm" value="3" min="2"
+                            max="6">
+                        <button class="btn btn-primary btn-sm mt-2 w-100"
+                            onclick="runSubmarketClustering()">开始划分子市场</button>
+                        <div id="clusterBusinessExplanation" class="mt-2 small"></div>
+                    </div>
+                </div>
+
+                <!-- 随机森林模型训练（可折叠） -->
+                <div class="card shadow-sm">
+                    <div class="card-header bg-light d-flex justify-content-between align-items-center"
+                        style="cursor: pointer;" onclick="toggleAdvancedML()">
+                        <h6 class="mb-0">🌲 高级模型训练（随机森林）</h6>
+                        <span id="advancedToggleIcon">▼</span>
+                    </div>
+                    <div id="advancedMLContent" style="display: none;">
+                        <div class="card-body">
+                            <p class="small text-muted">适合学习者和研究者：查看模型评估指标、特征重要性、进行算法对比</p>
+                            <label>特征列 (可多选) <button class="btn btn-link btn-sm p-0" onclick="autoSelectFeaturesRF()">✨
+                                    智能推荐</button></label>
+                            <select id="rfFeatures" multiple size="5" class="form-select form-select-sm">
+                                {% for col in data_info.numeric_columns %}
+                                <option value="{{ col }}">{{ col }}</option>
+                                {% endfor %}
+                            </select>
+                            <label class="mt-2">树的数量</label>
+                            <input type="number" id="rfNTrees" class="form-control form-control-sm" value="100" min="10"
+                                max="500">
+                            <div class="form-text">树越多越准确，但训练时间更长</div>
+                            <button class="btn btn-primary btn-sm mt-2 w-100" onclick="runRandomForest()">训练模型</button>
+                            <div id="rfResult" class="mt-2 small"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-7">
+                <div class="card shadow-sm mb-3">
+                    <div class="card-body" id="mlChartContainer" style="height: 300px;"></div>
+                </div>
+                <div class="card shadow-sm">
+                    <div class="card-body" id="mlResultText"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ========= 房价估算器标签页 ========= -->
+    <div class="tab-pane fade" id="predictTab">
+        <div class="card shadow-sm">
+            <div class="card-body">
+                <h5>🔮 智能房价估算器</h5>
+                <p class="text-muted small">输入房屋基本信息，AI自动估算合理价格（基于随机森林模型）</p>
+                <hr>
+                <div class="row g-3">
+                    <!-- 房屋户型 -->
+                    <div class="col-md-6">
+                        <label class="form-label"><strong>🏠 房屋户型</strong></label>
+                        <select id="pred_room_type" class="form-select">
+                            <option value="">请选择户型</option>
+                            <option value="1室1厅">1室1厅</option>
+                            <option value="1室2厅">1室2厅</option>
+                            <option value="2室1厅">2室1厅</option>
+                            <option value="2室2厅">2室2厅</option>
+                            <option value="3室1厅">3室1厅</option>
+                            <option value="3室2厅" selected>3室2厅</option>
+                            <option value="4室2厅">4室2厅</option>
+                            <option value="4室3厅">4室3厅</option>
+                            <option value="5室及以上">5室及以上</option>
+                        </select>
+                        <div class="form-text">例如：3室2厅表示3个卧室、2个客厅</div>
+                    </div>
+
+                    <!-- 所在楼层 -->
+                    <div class="col-md-6">
+                        <label class="form-label"><strong>🏢 所在楼层</strong></label>
+                        <select id="pred_floor" class="form-select">
+                            <option value="">请选择楼层位置</option>
+                            <option value="低楼层">低楼层（1-3层）</option>
+                            <option value="中楼层" selected>中楼层（4-10层）</option>
+                            <option value="高楼层">高楼层（11层以上）</option>
+                        </select>
+                        <label class="form-label mt-2">总楼层数</label>
+                        <input type="number" id="pred_total_floors" class="form-control" value="18" min="1" max="50">
+                        <div class="form-text">整栋楼的总层数</div>
+                    </div>
+
+                    <!-- 建筑面积 -->
+                    <div class="col-md-6">
+                        <label class="form-label"><strong>📐 建筑面积（㎡）</strong></label>
+                        <input type="number" id="pred_area" class="form-control" value="100" min="20" max="500"
+                            step="0.1">
+                        <div class="form-text">房产证上的建筑面积，单位：平方米</div>
+                    </div>
+
+                    <!-- 梯户比例 -->
+                    <div class="col-md-6">
+                        <label class="form-label"><strong>🛗 梯户比例</strong></label>
+                        <select id="pred_ti_hu" class="form-select">
+                            <option value="">请选择梯户比</option>
+                            <option value="1:1">1梯1户（豪宅）</option>
+                            <option value="1:2">1梯2户</option>
+                            <option value="2:4">2梯4户</option>
+                            <option value="2:6" selected>2梯6户（常见）</option>
+                            <option value="3:8">3梯8户</option>
+                            <option value="4:12">4梯12户</option>
+                        </select>
+                        <div class="form-text">几部电梯服务几户人家</div>
+                    </div>
+                </div>
+
+                <button class="btn btn-warning btn-lg mt-4 w-100" onclick="predictHousePriceSmart()">
+                    🎯 开始估算房价
+                </button>
+                <div id="predictResult" class="mt-3" style="display:none;"></div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+    let currentChart = null;
+    let columnInfo = { all: [], numeric: [] };
+    let recommendedFeatures = [];
+    let targetCol = '总价_万';  // 默认目标
+
+    // 切换高级 ML 功能显示/隐藏
+    function toggleAdvancedML() {
+        const content = document.getElementById('advancedMLContent');
+        const icon = document.getElementById('advancedToggleIcon');
+        if (content.style.display === 'none') {
+            content.style.display = 'block';
+            icon.textContent = '▲';
+        } else {
+            content.style.display = 'none';
+            icon.textContent = '▼';
+        }
+    }
+
+    // 页面加载时获取列信息和推荐特征
+    window.addEventListener('load', function () {
+        fetch('/api/visualize/columns')
+            .then(res => res.json())
+            .then(data => {
+                columnInfo = data;
+                updateCustomParamsForm();
+            });
+        fetch('/api/recommend_features')
+            .then(res => res.json())
+            .then(res => {
+                if (res.success) {
+                    recommendedFeatures = res.features;
+                    targetCol = res.target || '总价_万';
+                    buildPredictorForm(recommendedFeatures);
+                    // 自动选中推荐特征
+                    let select = document.getElementById('regFeatures');
+                    if (select) {
+                        Array.from(select.options).forEach(opt => opt.selected = false);
+                        recommendedFeatures.forEach(f => {
+                            let opt = Array.from(select.options).find(o => o.value === f);
+                            if (opt) opt.selected = true;
+                        });
+                    }
+                }
+            });
+    });
+
+    // 动态生成自定义图表的参数表单
+    function updateCustomParamsForm() {
+        const type = document.getElementById('customChartType').value;
+        const div = document.getElementById('customParams');
+        let html = '';
+        if (type === 'bar' || type === 'scatter') {
+            html = `
+            <label>X轴列</label>
+            <select id="customX" class="form-select form-select-sm">${columnInfo.all.map(c => `<option>${c}</option>`).join('')}</select>
+            <label class="mt-2">Y轴列</label>
+            <select id="customY" class="form-select form-select-sm">${columnInfo.numeric.map(c => `<option>${c}</option>`).join('')}</select>
+        `;
+            if (type === 'bar') {
+                html += `<label class="mt-2">聚合方式</label>
+                     <select id="aggFunc" class="form-select form-select-sm"><option value="mean">均值</option><option value="sum">总和</option></select>`;
+            }
+        } else if (type === 'box') {
+            html = `<label>数值列</label><select id="boxCol" class="form-select form-select-sm">${columnInfo.numeric.map(c => `<option>${c}</option>`).join('')}</select>`;
+        } else if (type === 'heatmap') {
+            html = `<p class="text-muted">将使用所有数值列生成相关系数矩阵</p>`;
+        }
+        div.innerHTML = html;
+    }
+    document.getElementById('customChartType').addEventListener('change', updateCustomParamsForm);
+
+    function generateCustomChart() {
+        const type = document.getElementById('customChartType').value;
+        let payload = { chart_type: type };
+        if (type === 'bar') {
+            payload.x_col = document.getElementById('customX').value;
+            payload.y_col = document.getElementById('customY').value;
+            payload.agg_func = document.getElementById('aggFunc').value;
+        } else if (type === 'scatter') {
+            payload.x_col = document.getElementById('customX').value;
+            payload.y_col = document.getElementById('customY').value;
+        } else if (type === 'box') {
+            payload.column = document.getElementById('boxCol').value;
+        } else if (type === 'heatmap') {
+            payload.numeric_columns = columnInfo.numeric;
+        }
+        fetch('/api/visualize/chart', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        }).then(r => r.json()).then(res => {
+            if (res.success) renderChart(res.chart_type, res.data);
+            else alert('生成失败: ' + (res.error || '未知错误'));
+        });
+    }
+
+    function renderChart(type, data) {
+        const container = document.getElementById('vizChartContainer');
+        if (currentChart) currentChart.dispose();
+        currentChart = echarts.init(container);
+        let option = {};
+        if (type === 'bar') {
+            option = { title: { text: `${data.y_name} 按 ${data.x_name}` }, xAxis: { type: 'category', data: data.x }, yAxis: { type: 'value' }, series: [{ type: 'bar', data: data.y }] };
+        } else if (type === 'scatter') {
+            option = { title: { text: `${data.x_name} vs ${data.y_name}` }, xAxis: { name: data.x_name }, yAxis: { name: data.y_name }, series: [{ type: 'scatter', data: data.x.map((v, i) => [v, data.y[i]]) }] };
+        } else if (type === 'box') {
+            if (data.type === 'single') {
+                const s = data.data;
+                option = { title: { text: `${data.column} 箱线图` }, xAxis: { data: [data.column] }, yAxis: { type: 'value' }, series: [{ type: 'boxplot', data: [[s.min, s.q1, s.median, s.q3, s.max]] }] };
+            } else {
+                option = { title: { text: '分组箱线图' }, xAxis: { data: data.groups }, yAxis: { type: 'value' }, series: [{ type: 'boxplot', data: data.data.map(s => [s.min, s.q1, s.median, s.q3, s.max]) }] };
+            }
+        } else if (type === 'heatmap') {
+            // 构建热力图数据：[x, y, value]
+            const heatmapData = [];
+            for (let i = 0; i < data.matrix.length; i++) {
+                for (let j = 0; j < data.matrix[i].length; j++) {
+                    heatmapData.push([j, i, data.matrix[i][j]]);
+                }
+            }
+
+            option = {
+                title: {
+                    text: '特征相关性热力图',
+                    left: 'center'
+                },
+                tooltip: {
+                    position: 'top',
+                    formatter: function (params) {
+                        return data.columns[params.value[0]] + ' vs ' + data.columns[params.value[1]] + '<br/>相关系数: ' + params.value[2];
+                    }
+                },
+                grid: {
+                    height: '70%',
+                    top: '15%'
+                },
+                xAxis: {
+                    type: 'category',
+                    data: data.columns,
+                    splitArea: { show: true },
+                    axisLabel: {
+                        rotate: 45,
+                        interval: 0
+                    }
+                },
+                yAxis: {
+                    type: 'category',
+                    data: data.columns,
+                    splitArea: { show: true }
+                },
+                visualMap: {
+                    min: -1,
+                    max: 1,
+                    calculable: true,
+                    orient: 'horizontal',
+                    left: 'center',
+                    bottom: '0%',
+                    inRange: {
+                        color: ['#313695', '#4575b4', '#74add1', '#abd9e3', '#e0f3f8', '#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']
+                    }
+                },
+                series: [{
+                    name: '相关系数',
+                    type: 'heatmap',
+                    data: heatmapData,
+                    label: {
+                        show: true,
+                        formatter: function (params) {
+                            return params.value[2].toFixed(2);
+                        }
+                    },
+                    emphasis: {
+                        itemStyle: {
+                            shadowBlur: 10,
+                            shadowColor: 'rgba(0, 0, 0, 0.5)'
+                        }
+                    }
+                }]
+            };
+        }
+        currentChart.setOption(option);
+    }
+
+    // 一键图表
+    function quickChart(type) {
+        if (type === 'price_dist') {
+            // 使用优化后的API，只传输统计数据而非原始数据
+            fetch('/api/data/price_distribution').then(r => r.json()).then(res => {
+                if (res.success) {
+                    renderChart('bar', { x: res.x, y: res.y, x_name: res.x_name, y_name: res.y_name });
+                } else {
+                    alert('生成失败: ' + (res.error || '未知错误'));
+                }
+            }).catch(err => {
+                console.error('价格分布请求错误:', err);
+                alert('网络错误: ' + err.message);
+            });
+        } else if (type === 'corr_heatmap') {
+            // 过滤掉不适合用于相关性分析的列
+            const excludeCols = ['百度经', '百度纬', '成交年份', '子市场', '聚类标签'];
+            const validNumeric = columnInfo.numeric.filter(col => !excludeCols.includes(col));
+
+            console.log('热力图 - 所有数值列:', columnInfo.numeric);
+            console.log('热力图 - 过滤后的列:', validNumeric);
+
+            if (validNumeric.length < 2) {
+                alert('数值列不足，无法生成热力图（至少需要2个数值列）');
+                return;
+            }
+
+            // 显示加载状态
+            const container = document.getElementById('vizChartContainer');
+            container.innerHTML = '<div class="d-flex justify-content-center align-items-center h-100"><div class="text-muted">正在生成热力图...</div></div>';
+
+            fetch('/api/visualize/chart', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    chart_type: 'heatmap',
+                    numeric_columns: validNumeric
+                })
+            }).then(r => r.json()).then(res => {
+                console.log('热力图API响应:', res);
+                if (res.success) {
+                    console.log('热力图数据:', res.data);
+                    renderChart('heatmap', res.data);
+                } else {
+                    container.innerHTML = '<div class="alert alert-danger m-3">生成失败: ' + (res.error || '未知错误') + '</div>';
+                }
+            }).catch(err => {
+                console.error('热力图请求错误:', err);
+                container.innerHTML = '<div class="alert alert-danger m-3">网络错误: ' + err.message + '</div>';
+            });
+        }
+    }
+
+    // 子市场划分
+    function runSubmarketClustering() {
+        let k = document.getElementById('submarketK').value;
+        fetch('/api/submarket_clustering', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n_clusters: k }) })
+            .then(r => r.json()).then(res => {
+                if (res.success) {
+                    let html = '<h6>子市场解读：</h6><ul>';
+                    res.profiles.forEach(p => {
+                        html += `<li><strong>${p.business_label}</strong> (${p.count}套): ${p.interpretation}</li>`;
+                    });
+                    html += '</ul><p class="text-muted small">* 依据总价、面积、卧室数、房龄、电梯等特征聚类。</p>';
+                    document.getElementById('clusterBusinessExplanation').innerHTML = html;
+                    // 绘制散点图
+                    let option = { title: { text: '子市场划分（总价 vs 建筑面积）' }, xAxis: { name: res.viz_x }, yAxis: { name: res.viz_y }, series: res.viz_data.map((g, i) => ({ name: g.label, type: 'scatter', data: g.x.map((v, idx) => [v, g.y[idx]]) })) };
+                    const container = document.getElementById('mlChartContainer');
+                    if (currentChart) currentChart.dispose();
+                    currentChart = echarts.init(container);
+                    currentChart.setOption(option);
+                } else alert('聚类失败: ' + (res.error || '未知错误'));
+            });
+    }
+
+    // 智能推荐特征
+    function autoSelectFeatures() {
+        fetch('/api/recommend_features').then(r => r.json()).then(res => {
+            if (res.success && res.features.length) {
+                let select = document.getElementById('regFeatures');
+                Array.from(select.options).forEach(opt => opt.selected = false);
+                res.features.forEach(f => {
+                    let opt = Array.from(select.options).find(o => o.value === f);
+                    if (opt) opt.selected = true;
+                });
+            } else alert('无法获取推荐特征');
+        });
+    }
+
+    // 智能推荐特征（随机森林）
+    function autoSelectFeaturesRF() {
+        fetch('/api/recommend_features').then(r => r.json()).then(res => {
+            if (res.success && res.features.length) {
+                let select = document.getElementById('rfFeatures');
+                Array.from(select.options).forEach(opt => opt.selected = false);
+                res.features.forEach(f => {
+                    let opt = Array.from(select.options).find(o => o.value === f);
+                    if (opt) opt.selected = true;
+                });
+            } else alert('无法获取推荐特征');
+        });
+    }
+
+    // 回归分析
+    function runRegression() {
+        const select = document.getElementById('regFeatures');
+        const features = Array.from(select.selectedOptions).map(o => o.value);
+        if (features.length === 0) {
+            alert('请至少选择一个特征列');
+            return;
+        }
+        fetch('/api/analyze/regression', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ feature_cols: features, target_col: targetCol })
+        }).then(r => r.json()).then(res => {
+            if (res.success) {
+                let html = `<div class="alert alert-success">
+                <strong>R² 分数：</strong>${res.r2_score} (越接近1越好)<br>
+                <strong>RMSE：</strong>${res.rmse} (平均预测误差)<br>
+                <strong>回归方程：</strong>${res.equation}<br>
+                <strong>特征重要性（系数绝对值）：</strong><ul>`;
+                for (let [feat, coef] of Object.entries(res.coefficients)) {
+                    html += `<li>${feat} : ${coef}</li>`;
+                }
+                html += `</ul><p class="text-muted">说明：特征每增加1单位，房价变化对应系数值。</p></div>`;
+                document.getElementById('regResult').innerHTML = html;
+                // 绘制实际vs预测散点图
+                let scatterData = res.scatter_data;
+                let option = { title: { text: '实际值 vs 预测值' }, xAxis: { name: '实际价格' }, yAxis: { name: '预测价格' }, series: [{ type: 'scatter', data: scatterData.actual.map((v, i) => [v, scatterData.predicted[i]]) }, { type: 'line', data: [[scatterData.min_val, scatterData.min_val], [scatterData.max_val, scatterData.max_val]], lineStyle: { type: 'dashed' } }] };
+                const container = document.getElementById('mlChartContainer');
+                if (currentChart) currentChart.dispose();
+                currentChart = echarts.init(container);
+                currentChart.setOption(option);
+            } else alert('回归失败: ' + (res.error || res.message));
+        });
+    }
+
+    // 随机森林回归分析
+    function runRandomForest() {
+        const select = document.getElementById('rfFeatures');
+        const features = Array.from(select.selectedOptions).map(o => o.value);
+        if (features.length === 0) {
+            alert('请至少选择一个特征列');
+            return;
+        }
+        const nTrees = parseInt(document.getElementById('rfNTrees').value) || 100;
+
+        fetch('/api/analyze/random_forest', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ feature_cols: features, target_col: targetCol, n_estimators: nTrees })
+        }).then(r => r.json()).then(res => {
+            if (res.success) {
+                let html = `<div class="alert alert-success">
+                <strong>🌲 模型描述：</strong>${res.description}<br>`;
+
+                // 如果有特征被过滤，显示提示
+                if (res.filtered_features && res.filtered_features.length < features.length) {
+                    const removed = features.filter(f => !res.filtered_features.includes(f));
+                    html += `<div class="alert alert-warning mt-2 mb-2">
+                    <small>⚠️ 自动排除了价格相关特征：${removed.join(', ')}（避免数据泄露）</small>
+                </div>`;
+                }
+
+                html += `<strong>R² 分数：</strong>${res.r2_score} (越接近1越好)<br>
+                <strong>RMSE：</strong>${res.rmse} (平均预测误差)<br>
+                <strong>OOB 分数：</strong>${res.oob_score} (袋外评分，无需验证集)<br>
+                <strong>树的数量：</strong>${res.n_estimators}<br>
+                <hr>
+                <strong>📊 特征重要性排名：</strong><ul>`;
+                for (let [feat, importance] of Object.entries(res.feature_importance)) {
+                    // 显示进度条
+                    let barWidth = importance;
+                    html += `<li>${feat}: <strong>${importance}%</strong> 
+                    <div style="background:#e9ecef;height:8px;border-radius:4px;margin-top:4px;">
+                        <div style="background:linear-gradient(90deg,#28a745,#20c997);width:${barWidth}%;height:100%;border-radius:4px;"></div>
+                    </div>
+                </li>`;
+                }
+                html += `</ul><p class="text-muted small">说明：百分比越高，该特征对房价预测的贡献越大。</p></div>`;
+                document.getElementById('rfResult').innerHTML = html;
+
+                // 绘制实际vs预测散点图
+                let scatterData = res.scatter_data;
+                let option = {
+                    title: { text: '随机森林：实际值 vs 预测值' },
+                    xAxis: { name: '实际价格' },
+                    yAxis: { name: '预测价格' },
+                    series: [
+                        {
+                            type: 'scatter',
+                            data: scatterData.actual.map((v, i) => [v, scatterData.predicted[i]]),
+                            itemStyle: { color: '#28a745' }
+                        },
+                        {
+                            type: 'line',
+                            data: [[scatterData.min_val, scatterData.min_val], [scatterData.max_val, scatterData.max_val]],
+                            lineStyle: { type: 'dashed', color: '#dc3545' }
+                        }
+                    ]
+                };
+                const container = document.getElementById('mlChartContainer');
+                if (currentChart) currentChart.dispose();
+                currentChart = echarts.init(container);
+                currentChart.setOption(option);
+            } else alert('随机森林训练失败: ' + (res.error || res.message));
+        });
+    }
+
+    // 房价估算器构建表单
+    function buildPredictorForm(features) {
+        let html = '';
+        features.forEach(f => {
+            html += `<div class="col-md-4"><label class="form-label">${f}</label><input type="number" class="form-control" id="pred_${f.replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '_')}" step="any"></div>`;
+        });
+        document.getElementById('predictInputs').innerHTML = html;
+    }
+
+    // 智能房价估算（新版）
+    function predictHousePriceSmart() {
+        // 获取用户输入
+        const roomType = document.getElementById('pred_room_type').value;
+        const floorPos = document.getElementById('pred_floor').value;
+        const totalFloors = parseInt(document.getElementById('pred_total_floors').value);
+        const area = parseFloat(document.getElementById('pred_area').value);
+        const tiHuRatio = document.getElementById('pred_ti_hu').value;
+
+        // 验证输入
+        if (!roomType || !floorPos || !totalFloors || !area || !tiHuRatio) {
+            alert('请填写所有字段！');
+            return;
+        }
+
+        // 转换房屋户型为卧室数和厅数
+        let bedrooms = 0, halls = 0;
+        const roomMatch = roomType.match(/(\d+)室/);
+        const hallMatch = roomType.match(/(\d+)厅/);
+        if (roomMatch) bedrooms = parseInt(roomMatch[1]);
+        if (hallMatch) halls = parseInt(hallMatch[1]);
+
+        // 转换楼层位置为编码
+        let floorCode = 1; // 默认中楼层
+        if (floorPos === '低楼层') floorCode = 0;
+        else if (floorPos === '高楼层') floorCode = 2;
+
+        // 转换梯户比例为数值（梯/户）
+        let tiHuValue = 0.33; // 默认 2:6 = 0.33
+        const parts = tiHuRatio.split(':');
+        if (parts.length === 2) {
+            tiHuValue = parseInt(parts[0]) / parseInt(parts[1]);
+        }
+
+        // 构造特征字典（与模型训练时一致）
+        const inputValues = {
+            '建筑面积': area,
+            '卧室数': bedrooms,
+            '总楼层': totalFloors,
+            '楼层编码': floorCode,
+            '梯户比': tiHuValue
+        };
+
+        // 显示加载状态
+        const resultDiv = document.getElementById('predictResult');
+        resultDiv.style.display = 'block';
+        resultDiv.innerHTML = '<div class="alert alert-warning">🔄 正在计算...</div>';
+
+        // 调用 API
+        fetch('/api/predict_price', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                features: ['建筑面积', '卧室数', '总楼层', '楼层编码', '梯户比'],
+                input_values: inputValues
+            })
+        }).then(r => r.json()).then(res => {
+            if (res.success && res.predicted_price > 0) {
+                // 生成详细的预测报告
+                let priceLevel = '';
+                let priceIcon = '';
+                if (res.predicted_price > 400) {
+                    priceLevel = '高端住宅';
+                    priceIcon = '🏰';
+                } else if (res.predicted_price > 250) {
+                    priceLevel = '中高端住宅';
+                    priceIcon = '🏢';
+                } else if (res.predicted_price > 150) {
+                    priceLevel = '普通住宅';
+                    priceIcon = '🏠';
+                } else {
+                    priceLevel = '经济型住宅';
+                    priceIcon = '🏘️';
+                }
+
+                let html = `
+            <div class="card border-success">
+                <div class="card-body">
+                    <h4 class="text-success mb-3">${priceIcon} 房价估算结果</h4>
+                    <div class="row">
+                        <div class="col-md-6">
+                            <h2 class="text-primary">${res.predicted_price} 万元</h2>
+                            <p class="text-muted">预估总价</p>
+                        </div>
+                        <div class="col-md-6 text-end">
+                            <span class="badge bg-success fs-6">${priceLevel}</span>
+                        </div>
+                    </div>
+                    <hr>
+                    <h6>📋 输入信息汇总：</h6>
+                    <ul class="list-unstyled">
+                        <li>🏠 <strong>户型：</strong>${roomType}（${bedrooms}室${halls}厅）</li>
+                        <li>🏢 <strong>楼层：</strong>${floorPos}（共${totalFloors}层）</li>
+                        <li>📐 <strong>面积：</strong>${area} ㎡</li>
+                        <li>🛗 <strong>梯户比：</strong>${tiHuRatio}（${tiHuValue.toFixed(2)}）</li>
+                    </ul>
+                    <hr>
+                    <p class="small text-muted mb-0">
+                        💡 <strong>说明：</strong>此价格基于随机森林模型预测，综合考虑了宁波二手房市场数据。
+                        实际成交价可能因装修、朝向、学区等因素有所浮动。
+                    </p>
+                </div>
+            </div>`;
+                resultDiv.innerHTML = html;
+            } else {
+                // 显示详细错误信息
+                let errorMsg = res.error || '未知错误';
+                resultDiv.innerHTML = `<div class="alert alert-danger">
+                <strong>❌ 预测失败</strong><br>
+                ${errorMsg.replace(/\n/g, '<br>')}
+                <hr class="my-2">
+                <small>请查看终端日志获取更多信息，或参考《房价估算器问题排查.md》</small>
+            </div>`;
+            }
+        }).catch(err => {
+            resultDiv.innerHTML = `<div class="alert alert-danger">❌ 网络错误: ${err.message}</div>`;
+        });
+    }
+
+    function predictHousePrice() {
+        const features = recommendedFeatures;
+        if (features.length === 0) {
+            alert('请等待系统加载推荐特征');
+            return;
+        }
+        let inputValues = {};
+        for (let f of features) {
+            let inputId = 'pred_' + f.replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '_');
+            let val = document.getElementById(inputId).value;
+            if (val === '') {
+                alert(`请填写 ${f}`);
+                return;
+            }
+            inputValues[f] = parseFloat(val);
+        }
+        fetch('/api/predict_price', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ features: features, input_values: inputValues })
+        }).then(r => r.json()).then(res => {
+            if (res.success) {
+                document.getElementById('predictResult').style.display = 'block';
+                document.getElementById('predictResult').innerHTML = `<strong>🏷️ 预测房价：${res.predicted_price} 万元</strong> (基于线性回归模型)`;
+            } else alert('预测失败: ' + (res.error || '未知错误'));
+        });
+    }
+
+    window.addEventListener('resize', function () { if (currentChart) currentChart.resize(); });
+</script>
+{% endblock %}
